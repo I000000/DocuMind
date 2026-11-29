@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package documind.search.v1;
+
+// SearchService — семантический поиск и RAG по документам.
+// Используется gateway'ем для запросов от клиента.
+service SearchService {
+  // SemanticSearch ищет релевантные чанки по смыслу запроса.
+  // Двухступенчатый: векторный поиск + reranker.
+  rpc SemanticSearch(SemanticSearchRequest) returns (SemanticSearchResponse);
+
+  // AskQuestion отвечает на вопрос, опираясь на содержимое документов.
+  // Возвращает ответ LLM + список источников с цитатами.
+  rpc AskQuestion(AskQuestionRequest) returns (AskQuestionResponse);
+
+  // Summarize делает краткое содержание документа.
+  rpc Summarize(SummarizeRequest) returns (SummarizeResponse);
+}
+
+// ---------- SemanticSearch ----------
+
+message SemanticSearchRequest {
+  string query = 1;
+  int32 top_k = 2;              // default 5, max 20
+  repeated string document_ids = 3;  // optional: искать только в этих документах
+}
+
+message SearchResult {
+  string chunk_id = 1;          // document_chunks.id (bigint → string для JS-safe)
+  string document_id = 2;
+  string document_title = 3;
+  int32 chunk_index = 4;
+  int32 page = 5;               // 0 если не применимо
+  string content = 6;
+  float rerank_score = 7;       // cross-encoder score
+  float vec_score = 8;          // cosine similarity из pgvector
+}
+
+message SemanticSearchResponse {
+  repeated SearchResult results = 1;
+  int32 total_found = 2;
+}
+
+// ---------- AskQuestion (RAG) ----------
+
+message AskQuestionRequest {
+  string question = 1;
+  int32 top_k = 2;                   // сколько чанков подать в LLM (default 5)
+  repeated string document_ids = 3;  // optional: отвечать только по этим документам
+}
+
+message Source {
+  string chunk_id = 1;          // document_chunks.id
+  string document_id = 2;
+  string document_title = 3;
+  int32 chunk_index = 4;
+  int32 page = 5;
+  string quote = 6;             // цитата из документа
+}
+
+message AskQuestionResponse {
+  string answer = 1;
+  repeated Source sources = 2;
+  bool has_answer = 3;          // false если LLM не нашла ответ в документах
+  string model = 4;             // какая модель отвечала (qwen2.5:3b, ...)
+  int64 duration_ms = 5;
+}
+
+// ---------- Summarize ----------
+
+message SummarizeRequest {
+  string document_id = 1;
+  int32 max_points = 2;         // сколько тезисов (default 5)
+}
+
+message SummarizeResponse {
+  string summary = 1;
+  repeated string key_points = 2;
+  string model = 3;
+  int64 duration_ms = 4;
+}
