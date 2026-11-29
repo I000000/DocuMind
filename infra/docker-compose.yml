@@ -36,9 +36,12 @@ services:
     networks:
       - documind
 
-  minio:
-    image: pgsty/minio:latest
-    container_name: documind-minio
+  # ------------------------------------------------------------
+  # SILO (форк MinIO от Pigsty) — заменяет pgsty/minio
+  # ------------------------------------------------------------
+  silo:
+    image: pgsty/silo:latest
+    container_name: documind-silo
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-documind}
@@ -47,29 +50,29 @@ services:
       - "9000:9000"
       - "9001:9001"
     volumes:
-      - minio_data:/data
+      - silo_data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 5s
+      # Встроенная проверка готовности, не требует curl
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 10s
+      start_period: 30s   # страховка на холодный старт
     networks:
       - documind
 
-  minio-init:
+  silo-init:
     image: pgsty/mc:latest
-    container_name: documind-minio-init
+    container_name: documind-silo-init
     depends_on:
-      minio:
+      silo:
         condition: service_healthy
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-documind} ${MINIO_ROOT_PASSWORD:-documind123}
+        mc alias set local http://silo:9000 ${MINIO_ROOT_USER:-documind} ${MINIO_ROOT_PASSWORD:-documind123}
         mc mb --ignore-existing local/documents
-        mc anonymous set download local/documents
-        echo "MinIO bucket 'documents' initialized"
+        echo "Silo bucket 'documents' initialized (no anonymous access)"
     networks:
       - documind
 
@@ -163,9 +166,9 @@ services:
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
-      - "16686:16686"   # Web UI
-      - "4318:4318"     # OTLP HTTP
-      - "4317:4317"     # OTLP gRPC
+      - "16686:16686"
+      - "4318:4318"
+      - "4317:4317"
     networks:
       - documind
 
@@ -209,17 +212,12 @@ services:
       - start-dev
       - --import-realm
     environment:
-      # ---------- Bootstrap admin ----------
       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN_USER:-admin}
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
-
-      # ---------- Database ----------
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: ${POSTGRES_USER:-documind}
       KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-documind}
-
-      # ---------- HTTP ----------
       KC_HTTP_PORT: 8080
       KC_HOSTNAME_STRICT: "false"
       KC_HOSTNAME_STRICT_HTTPS: "false"
@@ -237,7 +235,7 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  minio_data:
+  silo_data:
   prometheus_data:
   grafana_data:
 
