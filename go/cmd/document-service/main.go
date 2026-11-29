@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jmoiron/sqlx"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/joho/godotenv"
-	_ "github.com/lib/pq"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"go.uber.org/zap"
@@ -93,23 +93,34 @@ func main() {
 	log.Info("tracer initialized", zap.String("endpoint", cfg.OTel.Endpoint))
 
 	// ---------- PostgreSQL ----------
-	db, err := sqlx.Connect("postgres", cfg.Postgres.DSN())
+	poolCfg, err := pgxpool.ParseConfig(cfg.Postgres.DSN())
 	if err != nil {
-		log.Fatal("postgres connection failed", zap.Error(err))
+		log.Fatal("postgres config parse failed", zap.Error(err))
 	}
-	defer func() { _ = db.Close() }()
+	poolCfg.MaxConns = int32(cfg.Postgres.MaxOpenConns)
+	poolCfg.MinConns = int32(cfg.Postgres.MaxIdleConns)
+	poolCfg.MaxConnLifetime = cfg.Postgres.ConnMaxLifetime
+	poolCfg.MaxConnIdleTime = cfg.Postgres.ConnMaxIdleTime
 
-	db.SetMaxOpenConns(cfg.Postgres.MaxOpenConns)
-	db.SetMaxIdleConns(cfg.Postgres.MaxIdleConns)
-	db.SetConnMaxLifetime(cfg.Postgres.ConnMaxLifetime)
-	db.SetConnMaxIdleTime(cfg.Postgres.ConnMaxIdleTime)
+	pool, err := pgxpool.NewWithConfig(rootCtx, poolCfg)
+	if err != nil {
+		log.Fatal("postgres pool init failed", zap.Error(err))
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(rootCtx); err != nil {
+		log.Fatal("postgres ping failed", zap.Error(err))
+	}
 	log.Info("postgres connected")
 
 	// ---------- Migrations ----------
-	if err := migrations.Up(rootCtx, db); err != nil {
+	migSQL := stdlib.OpenDBFromPool(pool)
+	if err := migrations.Up(rootCtx, migSQL); err != nil {
 		log.Fatal("migrations failed", zap.Error(err))
 	}
-	log.Info("migrations applied")
+	if err := migSQL.Close(); err != nil {
+		log.Error("migrations db close", zap.Error(err))
+	}
 
 	// ---------- MinIO ----------
 	minioClient, err := minio.NewClient(rootCtx, minio.Options{
@@ -136,8 +147,8 @@ func main() {
 	}()
 
 	// ---------- Repositories ----------
-	docRepo := repository.NewPostgresRepository(db, log)
-	outboxRepo := repository.NewOutboxPostgresRepository(db, log)
+	docRepo := repository.NewPostgresRepository(pool, log)
+	outboxRepo := repository.NewOutboxPostgresRepository(pool, log)
 
 	// ---------- Services ----------
 	creatorService := service.NewCreatorService(docRepo, minioClient, log)
@@ -177,7 +188,7 @@ func main() {
 	// ---------- Health checks ----------
 	healthHandler := health.NewHandler().
 		Register("postgres", func(ctx context.Context) error {
-			return db.PingContext(ctx)
+			return pool.Ping(ctx)
 		}).
 		Register("minio", func(ctx context.Context) error {
 			return minioClient.EnsureBucket(ctx)

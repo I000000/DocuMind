@@ -2,11 +2,11 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
-	"github.com/jmoiron/sqlx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 
 	"github.com/I000000/DocuMind/internal/document/domain"
@@ -14,7 +14,7 @@ import (
 
 // PostgresRepository — реализация domain.DocumentRepository поверх PostgreSQL.
 type PostgresRepository struct {
-	db     *sqlx.DB
+	pool   *pgxpool.Pool
 	logger *zap.Logger
 }
 
@@ -26,27 +26,26 @@ var (
 	_ domain.DocumentRepository = (*PostgresRepository)(nil)
 )
 
-func NewPostgresRepository(db *sqlx.DB, logger *zap.Logger) *PostgresRepository {
+func NewPostgresRepository(pool *pgxpool.Pool, logger *zap.Logger) *PostgresRepository {
 	return &PostgresRepository{
-		db:     db,
+		pool:   pool,
 		logger: logger.With(zap.String("component", "document_repository")),
 	}
 }
 
 // CreateWithOutbox атомарно создаёт документ и событие в outbox.
-// Обе записи в одной транзакции: если падает одна — откатывается другая.
 func (r *PostgresRepository) CreateWithOutbox(
 	ctx context.Context,
 	input domain.NewDocumentInput,
 	event domain.OutboxEvent,
 ) error {
-	tx, err := r.db.BeginTxx(ctx, nil)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	_, err = tx.ExecContext(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO documents (
 			id, title, content_type, size_bytes, status, source,
 			uploaded_by_user_id, uploaded_by_email
@@ -65,7 +64,7 @@ func (r *PostgresRepository) CreateWithOutbox(
 		return fmt.Errorf("insert document: %w", err)
 	}
 
-	_, err = tx.ExecContext(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO outbox (event_id, event_type, payload, trace_parent, request_id, status)
 		VALUES ($1, $2, $3, $4, $5, 'pending')
 	`,
@@ -79,7 +78,7 @@ func (r *PostgresRepository) CreateWithOutbox(
 		return fmt.Errorf("insert outbox: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
 
@@ -92,17 +91,21 @@ func (r *PostgresRepository) CreateWithOutbox(
 
 // GetByID возвращает документ или domain.ErrNotFound.
 func (r *PostgresRepository) GetByID(ctx context.Context, id string) (domain.Document, error) {
-	var doc domain.Document
-	err := r.db.GetContext(ctx, &doc, `
+	rows, err := r.pool.Query(ctx, `
 		SELECT id, title, content_type, size_bytes, status, error_message, source,
 		       uploaded_by_user_id, uploaded_by_email, created_at, updated_at
 		FROM documents WHERE id = $1
 	`, id)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err != nil {
+		return domain.Document{}, fmt.Errorf("get document: %w", err)
+	}
+
+	doc, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[domain.Document])
+	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Document{}, domain.ErrNotFound
 	}
 	if err != nil {
-		return domain.Document{}, fmt.Errorf("get document: %w", err)
+		return domain.Document{}, fmt.Errorf("scan document: %w", err)
 	}
 	return doc, nil
 }
@@ -115,11 +118,6 @@ func (r *PostgresRepository) List(
 	offset int,
 	status string,
 ) ([]domain.Document, int, error) {
-	var (
-		docs  []domain.Document
-		total int
-	)
-
 	whereClause := ""
 	args := []any{}
 	if status != "" {
@@ -128,7 +126,8 @@ func (r *PostgresRepository) List(
 	}
 
 	countQuery := "SELECT COUNT(*) FROM documents " + whereClause
-	if err := r.db.GetContext(ctx, &total, countQuery, args...); err != nil {
+	var total int
+	if err := r.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count: %w", err)
 	}
 
@@ -142,21 +141,26 @@ func (r *PostgresRepository) List(
 	`, whereClause, len(args)+1, len(args)+2)
 
 	args = append(args, limit, offset)
-	if err := r.db.SelectContext(ctx, &docs, listQuery, args...); err != nil {
-		return nil, 0, fmt.Errorf("list: %w", err)
+	rows, err := r.pool.Query(ctx, listQuery, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list query: %w", err)
 	}
 
+	docs, err := pgx.CollectRows(rows, pgx.RowToStructByName[domain.Document])
+	if err != nil {
+		return nil, 0, fmt.Errorf("collect rows: %w", err)
+	}
 	return docs, total, nil
 }
 
-// UpdateStatus меняет статус документа. errorMessage может быть nil.
+// UpdateStatus меняет статус документа.
 func (r *PostgresRepository) UpdateStatus(
 	ctx context.Context,
 	id string,
 	status domain.DocumentStatus,
 	errorMessage *string,
 ) error {
-	_, err := r.db.ExecContext(ctx, `
+	_, err := r.pool.Exec(ctx, `
 		UPDATE documents
 		SET status = $1, error_message = $2, updated_at = NOW()
 		WHERE id = $3
@@ -167,14 +171,13 @@ func (r *PostgresRepository) UpdateStatus(
 	return nil
 }
 
-// Delete удаляет документ и каскадно его чанки или возвращает domain.ErrNotFound.
+// Delete удаляет документ или возвращает domain.ErrNotFound.
 func (r *PostgresRepository) Delete(ctx context.Context, id string) error {
-	result, err := r.db.ExecContext(ctx, "DELETE FROM documents WHERE id = $1", id)
+	tag, err := r.pool.Exec(ctx, "DELETE FROM documents WHERE id = $1", id)
 	if err != nil {
 		return fmt.Errorf("delete: %w", err)
 	}
-	affected, _ := result.RowsAffected()
-	if affected == 0 {
+	if tag.RowsAffected() == 0 {
 		return domain.ErrNotFound
 	}
 	return nil

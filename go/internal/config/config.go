@@ -64,7 +64,7 @@ type PostgresConfig struct {
 	ConnMaxIdleTime time.Duration `env:"DB_CONN_MAX_IDLE_TIME" envDefault:"5m"`
 }
 
-// DSN собирает строку подключения для lib/pq.
+// DSN собирает строку подключения. Формат keyword (host=... port=...)
 func (p PostgresConfig) DSN() string {
 	return fmt.Sprintf(
 		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
