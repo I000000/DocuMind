@@ -1,0 +1,16 @@
+[project]
+name = "documind-gen"
+version = "0.1.0"
+description = "Generated gRPC stubs for DocuMind (do not edit by hand)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "protobuf>=5.28",
+    "grpcio>=1.68",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["documind*"]
