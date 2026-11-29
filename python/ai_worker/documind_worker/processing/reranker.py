@@ -1,7 +1,8 @@
 import threading
+from typing import TYPE_CHECKING
 
-import torch
-from sentence_transformers import CrossEncoder
+if TYPE_CHECKING:
+    from sentence_transformers import CrossEncoder as _CE
 
 from documind_worker.config import settings
 from documind_worker.logging import get_logger
@@ -10,11 +11,11 @@ logger = get_logger(__name__)
 
 RERANKER_MODEL = "DiTy/cross-encoder-russian-msmarco"
 
-_model: CrossEncoder | None = None
+_model: "_CE | None" = None
 _lock = threading.Lock()
 
 
-def _get_model() -> CrossEncoder:
+def _get_model() -> "_CE":
     global _model
     if _model is not None:
         return _model
@@ -22,6 +23,9 @@ def _get_model() -> CrossEncoder:
     with _lock:
         if _model is not None:
             return _model
+
+        import torch
+        from sentence_transformers import CrossEncoder
 
         device = settings.embedding_device
         if device == "cuda" and not torch.cuda.is_available():
@@ -49,6 +53,8 @@ def rerank(
     """
     if not passages:
         return []
+
+    import torch
 
     model = _get_model()
     pairs = [(query, p) for p in passages]

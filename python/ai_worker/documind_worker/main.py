@@ -8,7 +8,6 @@ from documind_worker.api import health, metrics, test
 from documind_worker.config import settings
 from documind_worker.kafka import consumer, idempotency, producer
 from documind_worker.logging import get_logger, setup_logging
-from documind_worker.processing import embeddings
 from documind_worker.storage import pg
 
 setup_logging(settings.log_level)
@@ -19,13 +18,22 @@ def _warm_up_models() -> None:
     """
     Прогревает ML-модели в GPU до старта обработки.
 
-    Первая загрузка E5-large занимает ~20 секунд (диск → CPU → GPU).
-    Если не прогреть — первый Kafka-запрос упрётся в эту задержку
-    и может выбить consumer из группы.
+    Первая загрузка E5-large занимает ~20 секунд,
+    reranker'а ещё ~10–15 секунд. Если не прогреть, первый запрос
+    (поиск или RAG) упрётся в эту задержку, а первый Kafka-запрос
+    может выбить consumer из группы.
     """
+    # noqa: PLC0415 - намеренно внутри функции, чтобы не тянуть torch на импорте main
+    from documind_worker.processing import embeddings, reranker
+
     logger.info("warming_up_models")
-    # Загружает E5-large и делает forward pass на одном предложении.
+
+    logger.info("warming_up_embedder")
     embeddings.embed_query("warmup")
+
+    logger.info("warming_up_reranker")
+    reranker.rerank("warmup", ["warmup passage"])
+
     logger.info("models_warmed_up")
 
 
@@ -70,5 +78,5 @@ if __name__ == "__main__":
         "documind_worker.main:app",
         host="0.0.0.0",
         port=settings.server_port,
-        reload=True,
+        reload=(settings.app_env == "development"),
     )
