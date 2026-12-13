@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     embedding_device: str = "cuda"  # или "cpu"
     embedding_batch_size: int = 32
 
+    # Reranker
+    reranker_model: str = "DiTy/cross-encoder-russian-msmarco"
+
     # OCR
     tesseract_cmd: str = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
     ocr_languages: str = "rus+eng"

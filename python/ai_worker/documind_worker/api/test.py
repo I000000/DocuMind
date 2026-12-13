@@ -9,6 +9,8 @@ from pydantic import BaseModel
 from documind_worker.logging import get_logger
 from documind_worker.processing import chunking, embeddings, extract, reranker
 from documind_worker.storage import pg
+from documind_ml.retrieval import semantic_search
+from documind_worker.config import settings
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -80,49 +82,33 @@ class SearchRequest(BaseModel):
 
 @router.post("/search")
 async def search(req: SearchRequest):
-    """
-    Двухступенчатый поиск:
-    1. Векторный поиск top-20 кандидатов из pgvector.
-    2. Cross-encoder пересчитывает релевантность и оставляет top_k.
-    """
-    query_vector = embeddings.embed_query(req.query)
+    """Двухступенчатый поиск (pgvector + rerank).
 
-    # Шаг 1: широкий векторный поиск
+    Для production используется Search Service (gRPC). Этот endpoint —
+    для отладки через HTTP.
+    """
     async with pg.pool().acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT
-                dc.document_id,
-                dc.chunk_index,
-                dc.page,
-                dc.content,
-                1 - (dc.embedding <=> $1) AS vec_score,
-                d.title
-            FROM document_chunks dc
-            JOIN documents d ON d.id = dc.document_id
-            ORDER BY dc.embedding <=> $1
-            LIMIT 20
-            """,
-            query_vector,
+        hits = await semantic_search(
+            conn,
+            req.query,
+            model_name=settings.embedding_model,
+            device=settings.embedding_device,
+            reranker_model_name=settings.reranker_model,
+            batch_size=settings.embedding_batch_size,
+            top_k=req.top_k,
         )
 
-    if not rows:
-        return {"query": req.query, "results": []}
-
-    # Шаг 2: reranker
-    passages = [row["content"] for row in rows]
-    ranked = reranker.rerank(req.query, passages, top_k=req.top_k)
-
-    results = []
-    for orig_idx, rerank_score in ranked:
-        row = rows[orig_idx]
-        results.append({
-            "title": row["title"],
-            "chunk_index": row["chunk_index"],
-            "page": row["page"],
-            "score": float(rerank_score),
-            "vec_score": float(row["vec_score"]),
-            "content": row["content"][:300],
-        })
-
-    return {"query": req.query, "results": results}
+    return {
+        "query": req.query,
+        "results": [
+            {
+                "title": h.document_title,
+                "chunk_index": h.chunk_index,
+                "page": h.page,
+                "score": h.rerank_score,
+                "vec_score": h.vec_score,
+                "content": h.content[:300],
+            }
+            for h in hits
+        ],
+    }
