@@ -5,6 +5,7 @@
 - Search Service (`SemanticSearch`) — production-путь
 """
 
+import hashlib
 from dataclasses import dataclass
 
 import asyncpg
@@ -72,6 +73,20 @@ async def semantic_search(
 
     if not rows:
         return []
+
+    # Дедупликация по content: если пользователь загрузил один и тот же файл
+    # дважды, retrieval вернёт одинаковые чанки из разных document_id.
+    # Оставляем по одному на уникальный content — первый встретившийся,
+    # т.к. rows отсортированы по убыванию vec_score (ORDER BY embedding <=> $1).
+    seen: set[str] = set()
+    unique_rows = []
+    for row in rows:
+        digest = hashlib.sha1(row["content"].strip().encode("utf-8")).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        unique_rows.append(row)
+    rows = unique_rows
 
     passages = [row["content"] for row in rows]
     ranked = reranker.rerank(
