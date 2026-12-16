@@ -272,8 +272,8 @@ services:
       OLLAMA_HOST: http://ollama:11434
     command:
       - |
-        echo "Pulling qwen2.5:3b-instruct (one-time, ~2 GB)..."
-        ollama pull qwen2.5:3b-instruct
+        echo "Pulling qwen2.5:1.5b-instruct..."
+        ollama pull qwen2.5:1.5b-instruct
         echo "Model pulled. Available models:"
         ollama list
     networks:
