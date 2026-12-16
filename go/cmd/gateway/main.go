@@ -136,6 +136,15 @@ func main() {
 
 	docHandler := gatewayproxy.NewDocumentHandler(docClient, log)
 
+	// ---------- Search gRPC client ----------
+	searchClient, err := gatewayproxy.NewSearchClient(cfg.Clients.SearchServiceGRPCAddr, log)
+	if err != nil {
+		log.Fatal("failed to create search client", zap.Error(err))
+	}
+	defer func() { _ = searchClient.Close() }()
+
+	searchHandler := gatewayproxy.NewSearchHandler(searchClient, log)
+
 	// ---------- API v1 ----------
 	v1 := router.Group("/api/v1")
 	{
@@ -165,6 +174,20 @@ func main() {
 			protected.DELETE("/documents/:id",
 				middleware.RequireAnyRole("admin", "editor"),
 				docHandler.Delete,
+			)
+
+			// Search / RAG / Summarize.
+			protected.POST("/search",
+				middleware.RequireAnyRole("admin", "editor", "viewer"),
+				searchHandler.Search,
+			)
+			protected.POST("/ask",
+				middleware.RequireAnyRole("admin", "editor", "viewer"),
+				searchHandler.Ask,
+			)
+			protected.POST("/summarize",
+				middleware.RequireAnyRole("admin", "editor", "viewer"),
+				searchHandler.Summarize,
 			)
 
 			// любой авторизованный
