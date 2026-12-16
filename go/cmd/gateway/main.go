@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -115,6 +116,18 @@ func main() {
 	router.Use(gin.Recovery())
 	router.Use(middleware.RequestID())
 	router.Use(middleware.RateLimit(rdb, cfg.RateLimit.RPS, cfg.RateLimit.Window, log))
+
+	// CORS для фронта (Next.js на :3000).
+	// Токен передаётся в Authorization: Bearer (не в cookie),
+	// поэтому AllowCredentials: false.
+	router.Use(cors.New(cors.Config{
+		AllowOrigins:     []string{"http://localhost:3000"},
+		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowHeaders:     []string{"Authorization", "Content-Type"},
+		ExposeHeaders:    []string{"X-Request-Id", "X-Ratelimit-Limit", "X-Ratelimit-Remaining"},
+		AllowCredentials: false,
+		MaxAge:           12 * time.Hour,
+	}))
 
 	// ---------- Public routes ----------
 	router.GET("/health/live", healthHandler.Live)
